@@ -104,6 +104,13 @@ footer{color:var(--muted);font-size:.82rem;text-align:center}
 .p-plus{background:var(--blue-soft);color:var(--blue)} .p-minus{background:var(--red-soft);color:var(--red)}
 td.loc{color:var(--muted);font-size:.8rem;white-space:nowrap}
 @media (max-width:560px){.tabs{grid-template-columns:1fr}}
+
+/* v13: 비고/사유 입력 셀 */
+table.res select.rm-sel{font:inherit;font-size:.82rem;padding:3px 4px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--fg);max-width:160px;width:100%}
+table.res input.rm-txt{font:inherit;font-size:.82rem;padding:3px 6px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--fg);width:100%;min-width:80px}
+/* v13: 복사 결과 메시지 */
+.copy-msg{font-size:.85rem;color:var(--green);font-weight:600;transition:opacity .3s}
+.copy-msg.fail{color:var(--red)}
 </style>
 </head>
 <body>
@@ -167,11 +174,15 @@ td.loc{color:var(--muted);font-size:.8rem;white-space:nowrap}
       <div id="meta2" class="muted small"></div>
       <div class="kpis" id="kpis2"></div>
       <div id="warns2" style="display:grid;gap:8px"></div>
-      <div class="tbl"><table class="res" style="min-width:760px"><thead><tr>
-        <th>NO</th><th>상품</th><th>컬러 / 사이즈</th><th>장부</th><th>실사</th><th>추가등록</th><th>현재차이</th>
+      <div class="tbl"><table class="res" style="min-width:1060px"><thead><tr>
+        <th>NO</th><th>상품</th><th>컬러 / 사이즈</th><th>장부</th><th>실사</th><th>추가등록</th><th>현재차이</th><th>비고</th><th>사유</th>
       </tr></thead><tbody id="tb2"></tbody></table></div>
-      <div class="row"><button class="btn" id="dl2">재고실사 내역조회 붙여넣기 (.xlsx)</button><span id="dlmsg2" class="small muted"></span></div>
-      <p class="small muted" style="margin:0">내려받은 시트를 결재 확인서의 '차이내역 사유 작성서'에 그대로 붙여넣으면 됩니다.</p>
+      <div class="row">
+        <button class="btn" id="dl2">엑셀 다운로드 (.xlsx)</button>
+        <button class="btn ghost" id="cp2">클립보드 복사</button>
+        <span id="dlmsg2" class="small muted"></span>
+      </div>
+      <p class="small muted" style="margin:0">비고와 사유를 작성한 뒤 — <b>엑셀 다운로드</b>: 완성된 '차이내역 사유 작성서' 시트를 내려받습니다. <b>클립보드 복사</b>: A~M열 데이터가 복사되어, 확인서 양식의 A11 셀에서 <b>Ctrl+Shift+V</b>(값만 붙여넣기)하면 됩니다.</p>
     </section>
   </section>
 
@@ -181,9 +192,9 @@ td.loc{color:var(--muted);font-size:.8rem;white-space:nowrap}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
 <script>
-/* 재고조사 차이 추적기 v11 — 핵심 로직 (브라우저/Node 공용)
+/* 재고조사 차이 추적기 v13 — 핵심 로직 (브라우저/Node 공용)
  * ① 본사전송 전 차이 추적: 재고실사 본사전송 + 스타일별 입출고실적조회 → '본사전송 전 재고차이 추적' 양식
- * ② 최종 확인서: 재고실사 내역조회(이번 조사일) → '재고실사 내역조회 붙여넣기'(차이내역 사유 작성서) 양식
+ * ② 최종 확인서: 재고실사 내역조회(이번 조사일) → '차이내역 사유 작성서' 양식 (비고·사유 포함)
  */
 (function (root) {
   'use strict';
@@ -194,6 +205,16 @@ td.loc{color:var(--muted);font-size:.8rem;white-space:nowrap}
     barcode: { title: '바코드 출력', label: '바코드 출력 (현재고기준)', mode: 1, alt: 'book' },
     final: { title: '재고실사 내역조회', label: '재고실사 내역조회 (이번 조사일)', mode: 2 }
   };
+
+  /* 비고 드롭다운 목록 (확인서 양식 그대로) */
+  var REMARK_OPTIONS = [
+    '이전 재고조사 과다 반영 (시트첨부)',
+    '이전 재고조사 로스 반영 (시트첨부)',
+    '사이즈/컬러 돌아감',
+    '외짝발 로스 처리',
+    '분실',
+    '과재고(사유작성 必)'
+  ];
 
   /* ---------- 공통 유틸 ---------- */
   function s(v) { return v == null ? '' : String(v).trim(); }
@@ -384,7 +405,8 @@ td.loc{color:var(--muted);font-size:.8rem;white-space:nowrap}
     var lines = F.final.recs.filter(function (r) { return r.scanQ + r.addQ - r.bookQ !== 0; }).map(function (r) {
       var k = r.scanQ + r.addQ - r.bookQ;
       return { brand: r.brand, product: r.product, style: r.style, own: r.own || r.style, color: r.color, size: r.size,
-               book: r.bookQ, scan: r.scanQ, add: r.addQ, diff: k, flag: k > 0 ? 'plus' : 'minus' };
+               book: r.bookQ, scan: r.scanQ, add: r.addQ, diff: k, flag: k > 0 ? 'plus' : 'minus',
+               remark: '', reason: '' };
     });
     var mismatch = F.final.recs.filter(function (r) { return r.scanQ + r.addQ - r.bookQ !== r.diff; }).length;
     if (mismatch) warnings.push({ lv: 'warn', msg: '현재차이수량이 실사+추가등록−장부와 다른 품목이 ' + mismatch + '건 있습니다. 확인서는 수식(I+J−H)으로 계산합니다.' });
@@ -447,20 +469,21 @@ td.loc{color:var(--muted);font-size:.8rem;white-space:nowrap}
     return wb;
   }
 
-  /* ② '재고실사 내역조회 붙여넣기' 양식 (차이내역 사유 작성서) */
+  /* ② '차이내역 사유 작성서' 양식 (A~M열: 비고·사유 포함) */
   function buildFinalWorkbook(ExcelJS, res) {
     var wb = new ExcelJS.Workbook(); wb.creator = '재고조사 차이 추적기';
     var st = res.stats;
     var ws = wb.addWorksheet('차이내역 사유 작성서', { properties: { tabColor: { argb: 'FF00B050' } }, views: [{ state: 'frozen', ySplit: 5, showGridLines: false }] });
-    [4, 13.1, 21.6, 11.8, 10.5, 23.6, 6.4, 11.4, 11.4, 11.4, 11.4].forEach(function (w, i) { ws.getColumn(i + 1).width = w; });
-    ['A1:K1', 'A2:K2', 'A3:K3', 'A4:K4'].forEach(function (m) { ws.mergeCells(m); });
+    [4, 13.1, 21.6, 11.8, 10.5, 23.6, 6.4, 11.4, 11.4, 11.4, 11.4, 25, 20].forEach(function (w, i) { ws.getColumn(i + 1).width = w; });
+    ['A1:M1', 'A2:M2', 'A3:M3', 'A4:M4'].forEach(function (m) { ws.mergeCells(m); });
     var a1 = ws.getCell('A1'); a1.value = '차이내역 사유 작성서'; a1.font = { name: '굴림체', size: 24, bold: true }; a1.alignment = { horizontal: 'center', vertical: 'middle' }; ws.getRow(1).height = 31.5;
     var a2 = ws.getCell('A2'); a2.value = '※ ARS 메뉴 재고실사 내역 조회 후 차이 수량 발생한 내역만 복사해 붙여넣고 해당 사유 작성 (최종 내역)';
     a2.font = { name: '굴림체', size: 11, bold: true, color: { argb: 'FFFF0000' } }; a2.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
     var a3 = ws.getCell('A3'); a3.value = ' ▩ 매장명 : ' + (st.store || ''); a3.font = { name: '굴림체', size: 10, bold: true };
     var a4 = ws.getCell('A4'); a4.value = ' ▩ 재고조사일자 : ' + dotDate(st.surveyDate); a4.font = { name: '굴림체', size: 10, bold: true };
-    header(ws, 5, ['NO', '브랜드', '상품', '스타일', '자사스타일', '컬러', '사이즈', '장부재고수량', '실사재고수량', '추가등록수량', '현재차이수량'],
+    header(ws, 5, ['NO', '브랜드', '상품', '스타일', '자사스타일', '컬러', '사이즈', '장부재고수량', '실사재고수량', '추가등록수량', '현재차이수량', '비고', '사유'],
            { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFBFBFBF' } });
+    var remarkFormula = '"' + REMARK_OPTIONS.join(',') + '"';
     var r0 = 6;
     res.lines.forEach(function (L, i) {
       var r = r0 + i;
@@ -470,19 +493,27 @@ td.loc{color:var(--muted);font-size:.8rem;white-space:nowrap}
       cell(ws, r, 9, L.scan, { fill: WHITE, h: 'right', num: true });
       cell(ws, r, 10, L.add || null, { fill: WHITE, h: 'right', num: true });
       cell(ws, r, 11, { formula: 'I' + r + '+J' + r + '-H' + r, result: L.diff }, { fill: WHITE, h: 'right', num: true });
+      var cL = cell(ws, r, 12, L.remark || null, { fill: WHITE, wrap: true });
+      cL.dataValidation = { type: 'list', allowBlank: true, formulae: [remarkFormula] };
+      cell(ws, r, 13, L.reason || null, { fill: WHITE, wrap: true });
     });
     var last = r0 + res.lines.length + 10;
-    for (var r = r0 + res.lines.length; r < last; r++) for (var c = 1; c <= 11; c++) cell(ws, r, c, null, { fill: WHITE, h: c >= 8 ? 'right' : 'left', num: c >= 8 });
+    for (var r = r0 + res.lines.length; r < last; r++) {
+      for (var c = 1; c <= 13; c++) cell(ws, r, c, null, { fill: WHITE, h: c >= 8 && c <= 11 ? 'right' : 'left', num: c >= 8 && c <= 11 });
+      var cLb = ws.getCell(r, 12);
+      cLb.dataValidation = { type: 'list', allowBlank: true, formulae: [remarkFormula] };
+    }
     cell(ws, last, 7, '합계', { font: F_HEAD, h: 'center' });
     ['H', 'I', 'J', 'K'].forEach(function (cl, i) {
       cell(ws, last, 8 + i, { formula: 'SUM(' + cl + r0 + ':' + cl + (last - 1) + ')', result: [st.H, st.I, st.J, st.K][i] },
            { font: { name: 'Tahoma', size: 9, bold: true }, h: 'right', num: true });
     });
-    ws.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printArea: 'A1:K' + (last + 5) };
+    for (var c = 12; c <= 13; c++) cell(ws, last, c, null, { fill: WHITE });
+    ws.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printArea: 'A1:M' + (last + 5) };
     return wb;
   }
 
-  var api = { TYPES: TYPES, parseFile: parseFile, precheck: precheck, finalize: finalize,
+  var api = { TYPES: TYPES, REMARK_OPTIONS: REMARK_OPTIONS, parseFile: parseFile, precheck: precheck, finalize: finalize,
               buildPrecheckWorkbook: buildPrecheckWorkbook, buildFinalWorkbook: buildFinalWorkbook, md: md };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.InvLogic = api;
 })(this);
@@ -578,6 +609,10 @@ td.loc{color:var(--muted);font-size:.8rem;white-space:nowrap}
         '<td class="loc">'+(x.at?esc(x.at).replace(/, /g,'<br>'):'<span class="muted">미스캔</span>')+'</td><td class="small">'+esc(x.loc)+'</td></tr>';
     }).join('') || '<tr><td colspan="8" class="muted">해당 품목이 없습니다.</td></tr>';
   }
+
+  /* 비고 드롭다운 옵션 HTML */
+  var remarkOptHtml = '<option value=""></option>' + L.REMARK_OPTIONS.map(function(o){ return '<option value="'+esc(o)+'">'+esc(o)+'</option>'; }).join('');
+
   function render2(){
     var r = res[2], s = r.stats;
     $('meta2').textContent = (s.store||'')+' · 재고조사일 '+s.surveyDate;
@@ -586,20 +621,32 @@ td.loc{color:var(--muted);font-size:.8rem;white-space:nowrap}
     var w = r.warnings.slice();
     w.push({ lv: s.K===s.fileK?'info':'warn', msg: s.K===s.fileK ? '현재차이 합계 '+sg(s.K)+' — ARS 내역조회 합계와 일치합니다.' : '현재차이 합계 '+sg(s.K)+'가 ARS 내역조회 합계 '+sg(s.fileK)+'와 다릅니다.' });
     warns('warns2', w);
-    $('tb2').innerHTML = r.lines.map(function(x){
-      return '<tr><td class="n">'+x.no+'</td><td><div class="prod">'+esc(x.brand)+' '+esc(x.product)+'</div><div class="sub">'+esc(x.style)+'</div></td>'+
+    $('tb2').innerHTML = r.lines.map(function(x, idx){
+      return '<tr data-idx="'+idx+'"><td class="n">'+x.no+'</td><td><div class="prod">'+esc(x.brand)+' '+esc(x.product)+'</div><div class="sub">'+esc(x.style)+'</div></td>'+
         '<td>'+esc(x.color)+' / <b>'+esc(x.size)+'</b></td><td class="n">'+fmt(x.book)+'</td><td class="n">'+fmt(x.scan)+'</td>'+
         '<td class="n">'+(x.add?'<b>'+sg(x.add)+'</b>':'<span class="muted">·</span>')+'</td>'+
-        '<td class="n d '+(x.diff>0?'plus':'minus')+'">'+sg(x.diff)+'</td></tr>';
+        '<td class="n d '+(x.diff>0?'plus':'minus')+'">'+sg(x.diff)+'</td>'+
+        '<td><select class="rm-sel" data-idx="'+idx+'">'+remarkOptHtml+'</select></td>'+
+        '<td><input type="text" class="rm-txt" data-idx="'+idx+'" placeholder="사유 입력"></td></tr>';
     }).join('');
   }
 
+  /* DOM에서 비고·사유 값을 lines에 반영 */
+  function syncRemarks(){
+    var r = res[2]; if(!r) return;
+    var sels = $('tb2').querySelectorAll('.rm-sel');
+    var txts = $('tb2').querySelectorAll('.rm-txt');
+    sels.forEach(function(sel){ var i = +sel.getAttribute('data-idx'); if(r.lines[i]) r.lines[i].remark = sel.value; });
+    txts.forEach(function(txt){ var i = +txt.getAttribute('data-idx'); if(r.lines[i]) r.lines[i].reason = txt.value; });
+  }
+
   function download(m){
+    if(m===2) syncRemarks();
     var r = res[m]; if(!r) return;
     var btn = $('dl'+m); btn.disabled = true; $('dlmsg'+m).textContent = '만드는 중…';
     var wb = m===1 ? L.buildPrecheckWorkbook(ExcelJS, r) : L.buildFinalWorkbook(ExcelJS, r);
     wb.xlsx.writeBuffer().then(function(buf){
-      var s = r.stats, base = m===1 ? '본사전송전재고차이추적_' : '재고실사내역조회붙여넣기_';
+      var s = r.stats, base = m===1 ? '본사전송전재고차이추적_' : '차이내역사유작성서_';
       var name = base+(s.store||'').replace(/\s+/g,'')+'_'+(s.surveyDate||'').replace(/-/g,'')+'.xlsx';
       var url = URL.createObjectURL(new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
       var a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
@@ -608,6 +655,34 @@ td.loc{color:var(--muted);font-size:.8rem;white-space:nowrap}
     }).catch(function(e){ $('dlmsg'+m).textContent = '실패: '+e.message; }).then(function(){ btn.disabled = false; });
   }
   $('dl1').onclick = function(){ download(1); }; $('dl2').onclick = function(){ download(2); };
+
+  /* v13: 클립보드 복사 — A~M열 탭 구분 텍스트 (11행부터) */
+  $('cp2').onclick = function(){
+    syncRemarks();
+    var r = res[2]; if(!r) return;
+    var rows = r.lines.map(function(x){
+      return [x.no, x.brand, x.product, x.style, x.own, x.color, x.size, x.book, x.scan, x.add||'', x.diff, x.remark||'', x.reason||''].join('\t');
+    });
+    var text = rows.join('\n');
+    var msgEl = $('dlmsg2');
+    try {
+      navigator.clipboard.writeText(text).then(function(){
+        msgEl.innerHTML = '<span class="copy-msg">✓ 복사됨 — 확인서 A11 셀에서 Ctrl+Shift+V</span>';
+      }).catch(function(){
+        fallbackCopy(text, msgEl);
+      });
+    } catch(e) {
+      fallbackCopy(text, msgEl);
+    }
+  };
+  function fallbackCopy(text, msgEl){
+    var ta = document.createElement('textarea'); ta.value = text; ta.style.cssText = 'position:fixed;left:-9999px';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); msgEl.innerHTML = '<span class="copy-msg">✓ 복사됨 — 확인서 A11 셀에서 Ctrl+Shift+V</span>'; }
+    catch(e2){ msgEl.innerHTML = '<span class="copy-msg fail">복사 실패 — 브라우저 설정을 확인하세요</span>'; }
+    ta.remove();
+  }
+
   chips(1); chips(2);
 })();
 </script>
