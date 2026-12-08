@@ -218,6 +218,8 @@ table.res input.rm-txt{font:inherit;font-size:.82rem;padding:3px 6px;border:1px 
 
   /* ---------- 공통 유틸 ---------- */
   function s(v) { return v == null ? '' : String(v).trim(); }
+  /* 열 이름 비교용: 내부 공백·줄바꿈까지 제거 — ARS 양식이 바뀌어 "장부 재고 수량"처럼 띄어쓰기가 달라져도 같은 열로 인식 */
+  function normKey(v) { return s(v).replace(/\s+/g, ''); }
   function n(v) { if (v == null || v === '') return 0; var x = typeof v === 'number' ? v : parseFloat(String(v).replace(/,/g, '')); return isNaN(x) ? 0 : x; }
   function key(st, co, si) { return s(st) + '|' + s(co) + '|' + s(si); }
   function md(iso) { return iso ? (+iso.slice(5, 7)) + '/' + (+iso.slice(8, 10)) : ''; }
@@ -248,16 +250,18 @@ table.res input.rm-txt{font:inherit;font-size:.82rem;padding:3px 6px;border:1px 
   }
 
   function detectType(rows) {
-    var head = rows.slice(0, 3).map(function (r) { return s(r && r[0]); }).join(' ');
-    for (var t in TYPES) if (head.indexOf(TYPES[t].title) >= 0) return t;
+    // 제목 줄 위치가 밀리거나(빈 줄 추가) 공백이 달라져도 잡아내도록 범위를 넓히고 공백을 무시해 비교
+    var head = normKey(rows.slice(0, 6).map(function (r) { return s(r && r[0]); }).join(' '));
+    for (var t in TYPES) if (head.indexOf(normKey(TYPES[t].title)) >= 0) return t;
     return null;
   }
 
   function findHeader(rows) {
-    for (var i = 0; i < Math.min(rows.length, 40); i++) {
+    for (var i = 0; i < Math.min(rows.length, 60); i++) {
       var r = rows[i] || [];
       var cells = r.map(s);
-      if (cells.indexOf('스타일') >= 0 && cells.filter(Boolean).length >= 5) return i;
+      var normCells = cells.map(normKey);
+      if (normCells.indexOf('스타일') >= 0 && cells.filter(Boolean).length >= 5) return i;
     }
     return -1;
   }
@@ -277,7 +281,7 @@ table.res input.rm-txt{font:inherit;font-size:.82rem;padding:3px 6px;border:1px 
     var hdr = findHeader(rows);
     if (hdr < 0) return { type: type, fileName: fileName, error: '머리글(스타일 열)을 찾지 못함' };
     var H = rows[hdr].map(s), col = {};
-    H.forEach(function (h, i) { if (h && !(h in col)) col[h] = i; });
+    H.forEach(function (h, i) { var k = normKey(h); if (k && !(k in col)) col[k] = i; });
     var meta = metaText(rows, hdr), recs = [];
     for (var i = hdr + 1; i < rows.length; i++) {
       var r = rows[i]; if (!r) continue;
@@ -286,8 +290,16 @@ table.res input.rm-txt{font:inherit;font-size:.82rem;padding:3px 6px;border:1px 
       if (s(r[col['스타일']]) === '') continue;
       recs.push(r);
     }
-    var g = function (r, name) { return col[name] == null ? null : r[col[name]]; };
-    var out = { type: type, fileName: fileName, store: metaStore(meta), rows: 0 };
+    var g = function (r, name) { var k = normKey(name); return col[k] == null ? null : r[col[k]]; };
+    // 이 파일 종류에서 실제로 써야 할 열이 머리글에 있는지 확인 — 없으면 조용히 0으로 깔지 않고 경고로 알림
+    var REQUIRED_BASE = ['브랜드', '상품', '스타일', '컬러', '사이즈'];
+    var REQUIRED_BY_TYPE = {
+      scan: ['실사재고'], book: ['현재재고'], barcode: ['인쇄매수'],
+      final: ['장부재고수량', '실사재고수량', '추가등록수량', '현재차이수량']
+    };
+    var missingCols = REQUIRED_BASE.concat(REQUIRED_BY_TYPE[type] || [])
+      .filter(function (name) { return col[normKey(name)] == null; });
+    var out = { type: type, fileName: fileName, store: metaStore(meta), rows: 0, missingCols: missingCols };
     var base = function (r) {
       return { brand: s(g(r, '브랜드')), product: s(g(r, '상품')), style: s(g(r, '스타일')), own: s(g(r, '자사스타일')),
                color: s(g(r, '컬러')), size: s(g(r, '사이즈')) };
@@ -345,6 +357,12 @@ table.res input.rm-txt{font:inherit;font-size:.82rem;padding:3px 6px;border:1px 
   }
 
   /* ---------- ① 본사전송 전 차이 추적 ---------- */
+  function missingColWarning(f, label) {
+    return (f && f.missingCols && f.missingCols.length)
+      ? { lv: 'err', msg: '\'' + label + '\' 파일에서 다음 열을 찾지 못했습니다: ' + f.missingCols.join(', ') + ' — 파일 양식이 바뀐 것 같습니다. 머리글 행을 확인하세요.' }
+      : null;
+  }
+
   function precheck(files) {
     var F = pick(files), warnings = [];
     if (!F.scan) warnings.push({ lv: 'err', msg: '재고실사 본사전송 파일이 없습니다.' });
@@ -357,6 +375,8 @@ table.res input.rm-txt{font:inherit;font-size:.82rem;padding:3px 6px;border:1px 
     }
     if (!F.book) warnings.push({ lv: 'err', msg: '전산재고 파일이 없습니다 — 스타일별 입출고 실적조회 또는 바코드 출력 중 하나를 올리세요.' });
     if (!F.scan || !F.book) return { ok: false, warnings: warnings };
+    [missingColWarning(F.scan, '재고실사 본사전송'), missingColWarning(F.book, F.book.type === 'barcode' ? '바코드 출력' : '스타일별 입출고실적조회')]
+      .forEach(function (w) { if (w) warnings.unshift(w); });
     storeCheck([F.scan, F.book], warnings);
     var S = F.scan.date;
     if (F.book.date && S && F.book.date < S) warnings.push({ lv: 'warn', msg: '전산재고 조회일(' + md(F.book.date) + ')이 조사일(' + md(S) + ')보다 이전입니다. 조사일 이후로 다시 받으세요.' });
@@ -402,6 +422,7 @@ table.res input.rm-txt{font:inherit;font-size:.82rem;padding:3px 6px;border:1px 
   function finalize(files) {
     var F = pick(files), warnings = [];
     if (!F.final) { warnings.push({ lv: 'err', msg: '재고실사 내역조회 파일이 없습니다.' }); return { ok: false, warnings: warnings }; }
+    var mcw = missingColWarning(F.final, '재고실사 내역조회'); if (mcw) warnings.unshift(mcw);
     var lines = F.final.recs.filter(function (r) { return r.scanQ + r.addQ - r.bookQ !== 0; }).map(function (r) {
       var k = r.scanQ + r.addQ - r.bookQ;
       return { brand: r.brand, product: r.product, style: r.style, own: r.own || r.style, color: r.color, size: r.size,
